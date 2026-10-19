@@ -89,6 +89,8 @@ EXCLUDES=(
     'figures/*.pdf'
     'figures/*.png'
     'figures/solidworks_*.txt'
+    'figures/make_tables.py'    # manuscript tooling: reads the cross-validation
+                                # workbook, which is not in the repository
     'run_results/'
     '*.xml'                     # geometry.xml, settings.xml, plots.xml, model.xml
     '*.h5'
