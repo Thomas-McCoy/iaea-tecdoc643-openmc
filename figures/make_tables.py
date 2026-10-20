@@ -66,7 +66,7 @@ except ImportError:
     sys.exit("make_tables.py needs openpyxl to read the workbook: "
              "pip install openpyxl")
 
-DEFAULT_WORKBOOK = '~/overleaf/model_cross_validation_10.xlsx'
+DEFAULT_WORKBOOK = '~/overleaf/model_cross_validation_11.xlsx'
 DEFAULT_OUT_DIR = '~/overleaf/manuscript/tables'
 REFERENCE_CSV = os.path.join(REPO_ROOT, 'docs', 'reference_materials.csv')
 

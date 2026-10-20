@@ -149,12 +149,13 @@ graphite.add_s_alpha_beta('c_Graphite')
 # =============================================================================
 # STRUCTURAL ALUMINUM
 # Side plates, CFE guide plates, flux-trap blocks, blade top clad. Same
-# composition as clad, but at 294.0 K, the reference MCNP model's structural
-# aluminum temperature (it was 330.7 K, the cladding value, until 2026-10-19).
+# composition AND temperature (330.7 K) as clad: the reference MCNP model uses
+# one Al material at 330.7 K for every Al cell. It also defines a 294 K Al
+# material, which no cell uses. (This was briefly 294.0 K on 2026-10-19.)
 # =============================================================================
 
 aluminum = openmc.Material(name='aluminum_structure')
-aluminum.temperature = 294.0
+aluminum.temperature = 330.7
 aluminum.add_nuclide('Al27', 6.026260E-02)
 aluminum.set_density('atom/b-cm', 6.026260E-02)
 if USE_AL_SAB:
