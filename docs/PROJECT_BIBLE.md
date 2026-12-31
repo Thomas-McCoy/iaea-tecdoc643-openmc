@@ -2,7 +2,7 @@
 **Generic 10 MW LEU Research Reactor (ANL A-2 design) · Mines × Argonne · ADDER-OpenMC Preparation**
 
 Maintainer: Thomas McCoy (Colorado School of Mines, ME/Nuclear, exp. May 2027; Research Aide, Argonne National Laboratory)
-Last updated: 2026-10-19 · Status: **Task 1 ONGOING.** Fresh-core re-validation on the current geometry is pending; no k-eff result on it is validated.
+Last updated: 2026-12-31 · Status: **Task 1 ONGOING.** Fresh-core re-validation on the current geometry is pending; no k-eff result on it is validated.
 
 This document is the single source of project truth for any collaborator — human or AI. Read it fully before touching the model. **The current code governs**; this document summarizes it and cites `file:line` (paths relative to `model/` unless stated). Where the two disagree, the code wins and this document is stale.
 
@@ -22,14 +22,14 @@ Deliverable destination: `M-PRISM-Colorado-School-of-Mines/CSM-Open-source-React
 
 ## 2. Hierarchy of Authority (memorize this)
 
-1. **Kyle Anderson's reference MCNP model** — the governing reference for ALL material and geometry specifications. When the reference MCNP model and TECDOC-643 disagree, the reference MCNP model wins. **Exception:** the rows Kyle has stated are being corrected on the MCNP side (§3, three open items) — there OpenMC governs.
+1. **Kyle Anderson's reference MCNP model** — the governing reference for ALL material and geometry specifications. When the reference MCNP model and TECDOC-643 disagree, the reference MCNP model wins. The two now match (§3).
 2. **TECDOC-643 Appendix A-2** (te_643v2_prn.pdf) — geometry/spec source where the reference MCNP model is silent. Kyle's March 9, 2026 email designates A-2 as the core of interest.
 3. **TECDOC-643 Chapter 7 / Appendix G benchmark values** — context only. They use a *different flux-trap treatment* than A-2 Table 1 and are NOT validation targets.
 
 **MCNP-model-vs-document discrepancies already caught and resolved (do not re-litigate):**
-- Absorber is **B₄C, not Hf** (early model error, corrected) — materials.py:110–131.
-- Control-element unfueled Al plates: **1.27 mm** [TECDOC A-2 Table 1] (`CTRL_AL_PLATE_THICK = 0.127`, geometry.py:989–994). The reference MCNP model's 1.50 mm is being corrected on the MCNP side. Do not change ours to match.
-- Blade worth: the reference is the MCNP model's **18,540 pcm**. The TECDOC-643 comparison row is Table 7.7 LEU **B₄C**, ANL Monte Carlo, **14.95 ± 0.40 %Δk/k** (20.55 ± 0.55 $) — given in %Δk/k, so no β conversion is involved. It is **context only** (natural B₄C, different flux-trap treatment). **Never** adjust geometry toward the TECDOC value.
+- Absorber is **B₄C, not Hf** (early model error, corrected) — materials.py:113–134.
+- Control-element unfueled Al plates: **1.27 mm** [TECDOC A-2 Table 1] (`CTRL_AL_PLATE_THICK = 0.127`, geometry.py:989–994). The matched MCNP model has the same value.
+- Blade worth: the reference is the **matched MCNP model at 294 K**, compared library to library: **18,315 ± 10 pcm** (ENDF/B-VII.1), **18,289 ± 11 pcm** (VIII.0) (§3). The TECDOC-643 comparison row is Table 7.7 LEU **B₄C**, ANL Monte Carlo, **14.95 ± 0.40 %Δk/k** (20.55 ± 0.55 $) — given in %Δk/k, so no β conversion is involved. It is **context only** (natural B₄C, different flux-trap treatment). **Never** adjust geometry toward the TECDOC value.
 
 ---
 
@@ -37,58 +37,65 @@ Deliverable destination: `M-PRISM-Colorado-School-of-Mines/CSM-Open-source-React
 
 **No k-eff result on the current geometry is to be presented as validated.** Fresh-core re-validation on the current geometry is pending.
 
-**Quantity comparison** (`model_cross_validation (6).xlsx`, not in the repo): 78 quantities (51 geometry + 27 material) — **73 MATCH, 5 DIFF**. The 5 DIFF rows were 4 open items, all being resolved on the MCNP side; OpenMC governs. The outer-pool water pair is now **resolved** (2026-10-19), leaving 3 DIFF rows / 3 open items:
+**Geometry and materials: matched.** The geometry differences between the reference MCNP model and this model are closed. The matched MCNP model has:
 
-| Quantity | OpenMC (live) | Reference MCNP model |
-|---|---|---|
-| CFE unfueled plate thickness | 0.127 (geometry.py:993) | 0.150 |
-| End-box region X | 7.7, full pitch (geometry.py:117, 163) | 7.6 |
-| End-box region Y | 8.1, full pitch (geometry.py:118, 163) | 8.0 |
-| ~~Outer-pool water H-1 / O-16~~ RESOLVED | 6.669090e-2 / 3.334550e-2 (materials.py:98–99) | 6.669090e-2 / 3.334550e-2 (`docs/reference_materials.csv`). OpenMC's O-16 was H1/2 = 3.334545e-2, 1.5e-6 low; now the reference value |
+- control-element unfueled plates 0.127 cm thick, and end boxes filling the full 7.7 × 8.1 cm pitch, as here;
+- no aluminum liner in the flux trap (r = 2.50 to 2.82 cm);
+- no 0.05 cm layer of core water at the lattice edge;
+- a blade column that fills the 6.640 × 0.310 cm slot.
+
+Result: **0 cm³ of mismatched volume at 5 blade positions**, and materials agree within **7.7e-7**.
 
 **All 8 base materials now match `docs/reference_materials.csv` (from the reference MCNP model)** nuclide-by-nuclide to 1e-6, with matching thermal-scattering presence — `python tests/test_reference_materials.py` (§6).
 
-**Spec checks vs TECDOC A-2 Table 1** (`python model/check_u235_mass.py`, all pass): enrichment 19.7501 w/o · U density 4.4500 g/cm³ · U-235 389.69 g/SFE, 288.03 g/CFE · U/Si 1.50001 · meat density 6.2598 g/cm³ (materials.py:60–68).
+**Spec checks vs TECDOC A-2 Table 1** (`python model/check_u235_mass.py`, all pass): enrichment 19.7501 w/o · U density 4.4500 g/cm³ · U-235 389.69 g/SFE, 288.03 g/CFE · U/Si 1.50001 · meat density 6.2598 g/cm³ (materials.py:63–71).
 
 **Model envelope:** 123.2 × 133.7 × 180 cm — 38.5 cm of pool water beyond the lattice in x and y (geometry.py:42–43, 1748, 1756–1761).
 
-**k-eff on the current geometry — exists, NOT validated.** ENDF/B-VIII.0 against VII.0-based reference targets:
+**k-eff on the current geometry — exists, NOT validated.** ENDF/B-VIII.0, each material at its own temperature, so not directly comparable with the 294 K reference values below:
 - rtrhpc1, 2026-08-04, 500,000 × 250 (50 inactive), OpenMC 0.15.3: rods in (f = 0) **0.98027 ± 0.00011**; rods out (f = 1) **1.19620 ± 0.00010**; blade worth 18,458 ± 13 pcm (TESTAMENT_III §8.1; statepoints not in the repo).
 - Local, 2026-08-03, 50,000 × 200 (50 inactive), conda env `openmc-env` (OpenMC 0.15.0): rods in (f = 0) **0.98010 ± 0.00037** (`run_results/core_run/`, gitignored).
 
-Reference targets: keff = 0.979959 rods in, 1.19753 rods out; blade worth 18,540 pcm.
+**Reference values: matched MCNP model, every material at 294 K.** Compare only with the same library, and with OpenMC at 294 K (`--uniform-temperature 294`).
+
+| Library | k, rods out | k, rods in | Blade worth |
+|---|---|---|---|
+| ENDF/B-VII.1 | 1.19830 ± 0.00009 | 0.98264 ± 0.00008 | 18,315 ± 10 pcm |
+| ENDF/B-VIII.0 | 1.19732 ± 0.00008 | 0.98223 ± 0.00009 | 18,289 ± 11 pcm |
 
 **Do not compare the depletion BOL k-eff (§3a, ENDF/B-VIII.1) with the fresh-core k-eff above (ENDF/B-VIII.0).** They are on different libraries.
 
 ### 3a. Depletion (OpenMC) — in progress
 
-Source: `tecdoc643_depletion_stepsize_comparison.xlsx`. Common to all jobs: OpenMC 0.15.3 · ENDF/B-VIII.1 + `endfb81_chain.pwr.xml` · CE/CM + CRAM48 (core.py:120, 127) · 12,280 per-plate materials (core.py:63–66) · 10 MW (core.py:113) · `--insertion 0` · 50,000 × 200 (50 inactive). All runs on rtrhpc1.
+Source: `tecdoc643_depletion_stepsize_comparison.xlsx`. Common to all jobs: OpenMC 0.15.3 · ENDF/B-VIII.1 + `endfb81_chain.pwr.xml` · CE/CM + CRAM48 · 12,280 per-plate materials · 10 MW · `--insertion 0` · 50,000 × 200 (50 inactive). All runs on rtrhpc1.
 
 | Job | Schedule | Step lengths | Steps | End | k-eff BOL → end | Crossing |
 |---|---|---|---|---|---|---|
 | 15117 | kyle-400d, 1×, ADDER-matched (Kyle 2026-08-31) | 1, 1, 2, 3, 5, 8, 13, 21 d, then 17 × 21 d | 25 | 411 d | 1.19767 → 0.92700 | 297.74 d (285–306 bracket) |
 | 15196 | valerio-318d, 2×, not ADDER-matched (Valerio 2026-09-01) | 2, 2, 4, 6, 10, 16, 26, 42 d, then 5 × 42 d | 13 | 318 d | 1.19767 → 0.98822 | 297.57 d (276–318 bracket) |
-| 15348 | valerio-300d, 4× | 4, 4, 8, 12, 20, 32, 52, 84, 84 d | 9 | 300 d | TODO | TODO |
+| 15348 | valerio-300d, 4× | 4, 4, 8, 12, 20, 32, 52, 84, 84 d | 9 | 300 d | TODO | 298.8 ± 0.7 d |
 
-Crossings agree to 0.17 d (0.06 %). The schedules share only days 0, 2 and 4, and day 0 is bit-identical. Pu-239/240/241 run 0.28–0.50 % high on the 2× grid while U-235/U-238 agree to ~1e-5 %; the Np-239 mechanism is a **HYPOTHESIS**. **k-eff agreement alone does not validate step size for fuel management.**
+All three jobs are done. The 15117 and 15196 crossings agree to 0.17 d (0.06 %); 15348, with the longest steps, is about 1.1 d later than 15117. The 15117 and 15196 schedules share only days 0, 2 and 4, and day 0 is bit-identical. Pu-239/240/241 run 0.28–0.50 % high on the 2× grid while U-235/U-238 agree to ~1e-5 %; the Np-239 mechanism is a **HYPOTHESIS**. **k-eff agreement alone does not validate step size for fuel management.**
 
-These schedules cannot be reproduced from main: its CLI builds uniform steps only (core.py:491). See §10. ADDER's 4 substeps are not applied — `substeps` does not exist for CECM on OpenMC 0.15.3 (core.py:129–148).
+These schedules are in `core.py` (`_SCHEDULES`); select one with `--schedule`. ADDER's 4 substeps were not applied in these jobs: CE/CM substeps need OpenMC 0.16.0 (`--substeps`, default 1).
+
+**LCRC Improv:** `lcrc/` has the setup and job scripts for fresh-core and depletion runs. The final depletion settings (zoning, temperature, substeps) are waiting on Kyle.
 
 ---
 
 ## 4. Codebase Architecture
 
-Five-file modular model. **All runs go through one code path:** `core.build_model()` (core.py:169).
+Five-file modular model. **All runs go through one code path:** `core.build_model()`.
 
 | File | Role |
 |---|---|
-| `core.py` | Central driver. `CoreConfig` dataclass = single control surface. Defaults: insertion 100 % (all in), 50,000 × 200 (50 inactive) (core.py:55–60). CLI: `--insertion`, `--particles`, `--batches`, `--inactive`, `--seed`, `--output-dir`, `--overwrite-output`, `--depletion-zoning`, `--deplete`, `--chain-file`, `--power`, `--timesteps`, `--step-days` (core.py:436–464). Output dir is absolute (`<repo>/run_results/core_run`) and a directory holding previous run output is refused without `--overwrite-output` (core.py:86, 258–283). `run_depletion()` is live: `CoupledOperator` + `CECMIntegrator`, solver `cram48`, chain default `endfb81_chain.pwr.xml` in `/beegfs2/data/EP/openmc/data/depletion`; `simplified_*` and fast chains are refused; there is no default step schedule, and the CLI builds uniform steps only (core.py:311–426, 491). `substeps = 4` is recorded but not passed (core.py:129–148). |
-| `materials.py` | 8 base materials (materials.py:451), atom densities from `docs/reference_materials.csv` (from the reference MCNP model), plus 12,280 per-plate zoned fuel clones (2 × 10 zones per plate, materials.py:378–379) when `--depletion-zoning` is on. |
-| `geometry.py` | Full geometry. `build_core_geometry(withdrawn_fraction, depletion_zoning=False)` is the single construction path (core.py:199). Running `python geometry.py` directly performs self-checks + `geometry_debug` overlap runs at f = 0, 0.5, 0.99 and 1.0 (geometry.py:2272–2400). |
-| `settings.py` | Eigenvalue settings, source box with `constraints={'fissionable': True}`, temperature interpolation (settings.py:182–192, 216). Run statistics come from `CoreConfig`, which overrides settings.py's own values. |
+| `core.py` | Central driver. `CoreConfig` dataclass = single control surface. Defaults: insertion 100 % (all in), 50,000 × 200 (50 inactive). `python core.py --help` lists every option. Output dir is absolute (`<repo>/run_results/core_run`), and a directory holding previous run output is refused without `--overwrite-output`. Model options: `--depletion-zoning`, `--axial-zones` (10), `--uniform-temperature`, `--natural-carbon`. `run_depletion()`: `CoupledOperator` + `CECMIntegrator`, solver `cram48`, chain default `endfb81_chain.pwr.xml` in `/beegfs2/data/EP/openmc/data/depletion`; `simplified_*` and fast chains are refused. The step schedule has no default: `--schedule NAME`, or `--timesteps` with `--step-days`. `--substeps` (1), `--restart` and `--stop-after` need `--deplete`; runs may use MPI. |
+| `materials.py` | 8 base materials (materials.py:454), atom densities from `docs/reference_materials.csv` (from the reference MCNP model), plus 12,280 per-plate zoned fuel clones (2 × 10 zones per plate, materials.py:381–382) when `--depletion-zoning` is on. |
+| `geometry.py` | Full geometry. `build_core_geometry(withdrawn_fraction, depletion_zoning=False)` is the single construction path. Running `python geometry.py` directly performs self-checks + `geometry_debug` overlap runs at f = 0, 0.5, 0.99 and 1.0 (geometry.py:2272–2400). |
+| `settings.py` | Eigenvalue settings, source box with `constraints={'fissionable': True}`, temperature interpolation (settings.py:181–191, 215). Run statistics come from `CoreConfig`, which overrides settings.py's own values. |
 | `tallies.py` | `build_tallies()` attached by `build_model()`: `flux_map` mesh over the 6 × 7 lattice, 20 cells per pitch, z over the active meat (tallies.py:32–64). |
 
-Support: `check_u235_mass.py`, `Analyze_rod_sweep.py`, `run/run_rod_sweep.py` (goes through `core`), `tests/`, `figures/`. **`run_vii_mat.py` is a stale independent copy of an old `materials.py` — do not run it** (Phase 1 audit Finding 3).
+Support: `check_u235_mass.py`, `Analyze_rod_sweep.py`, `run/run_rod_sweep.py` (goes through `core`), `tests/`, `figures/`. `model/build_options.py` holds the two options `materials.py` reads at import. `archive/run_vii_mat.py` is an old copy of `materials.py` that builds a different model: do not run it (Phase 1 audit Finding 3).
 
 **⚠️ THE BLADE DIRECTION CONVENTION — the #1 way to silently ruin a run:**
 - `CoreConfig.blade_insertion_percent` (CLI `--insertion`): **0 = fully WITHDRAWN, 100 = fully INSERTED** (control-room sense).
@@ -127,16 +134,16 @@ Every base material is `add_nuclide()` at the reference atom density (atom/b-cm)
 
 | Material | Composition (atom/b-cm) | Notes |
 |---|---|---|
-| `fuel` — LEU U₃Si₂-Al | U235 2.251800e-03, U238 9.034100e-03, Al27 3.256300e-02, Si28/29/30 6.938766e-03 / 3.524947e-04 / 2.326390e-04; N = 5.137280e-02 | 332.1 K. **No S(α,β).** → 6.2598 g/cm³. materials.py:60–68 |
-| `clad` — Al cladding | Al27 6.026260e-02 (pure Al stands in for 6061-T6, as in the reference MCNP model) | 330.7 K. `c_Al27`. Was 2.70 g/cm³ → 6.026261e-02 (2.2e-7 off); now the reference value. materials.py:77–82 |
-| `aluminum` — structural Al | Al27 6.026260e-02 | **330.7 K**, same as `clad`: the reference MCNP model uses one Al material at 330.7 K for every Al cell (confirmed from its cell temperatures). Its 294 K structural Al material exists but is unused. (Briefly 294.0 K on 2026-10-19.) `c_Al27`. SFE and CFE side plates, CFE guide and inner-guide plates, flux-trap blocks, blade top clad. materials.py:156–161 |
-| `water` — outer pool | H1 6.669090e-02, O16 3.334550e-02 (the reference value, not H1/2) | 294.0 K, H-1 + O-16 ONLY, `c_H_in_H2O`. Lateral pool box, axial water beyond \|z\| = 45, absorber slot above the blade cap. → 0.99727 g/cm³. materials.py:96–101 |
-| `water_core` — core coolant | H1 6.625423e-02, O16 3.312711e-02 | **316.8 K**, H-1 + O-16 ONLY, `c_H_in_H2O`. All in-core coolant (plate channels, inter-element gaps, flux-trap hole, graphite gaps, slot below the blade). → 0.99074 g/cm³. materials.py:103–108 |
-| `b4c` — B₄C absorber | B10 **1.914973e-02**, B11 **7.010412e-02**, C (natural) 2.005592e-02; N = 1.0930977e-01 | 294.0 K; → 2.000 g/cm³; **no S(α,β)**. B:C = 4.450, B-10 = 21.46 at% of boron, both as given by the reference. Carbon via `add_element('C')`: OpenMC's 0.988922 / 0.011078 split, the SAME as graphite (the old hard-coded 0.9893 / 0.0107 is gone). The reference model's stated N, 1.093098e-01, is the nuclide sum rounded 2.7e-7 high. materials.py:110–131 |
-| `graphite` — reflector | C (natural) **8.724000e-02** | 294.0 K, `c_Graphite` (graphite thermal scattering is in the reference MCNP model). → 1.7400 g/cm³. TECDOC gives no graphite density. materials.py:133–147 |
-| `end_box_homog` — end box | Al27 1.506565e-02, H1 4.969068e-02, O16 2.484534e-02 | 316.8 K; → 1.41806 g/cm³; exactly 25 v/o Al / 75 v/o core water. **`c_H_in_H2O` ONLY** — `c_Al27` removed 2026-10-19 to match the reference. Also fills the moving cap above each blade. materials.py:163–182 |
+| `fuel` — LEU U₃Si₂-Al | U235 2.251800e-03, U238 9.034100e-03, Al27 3.256300e-02, Si28/29/30 6.938766e-03 / 3.524947e-04 / 2.326390e-04; N = 5.137280e-02 | 332.1 K. **No S(α,β).** → 6.2598 g/cm³. materials.py:63–71 |
+| `clad` — Al cladding | Al27 6.026260e-02 (pure Al stands in for 6061-T6, as in the reference MCNP model) | 330.7 K. `c_Al27`. Was 2.70 g/cm³ → 6.026261e-02 (2.2e-7 off); now the reference value. materials.py:80–85 |
+| `aluminum` — structural Al | Al27 6.026260e-02 | **330.7 K**, same as `clad`: the reference MCNP model uses one Al material at 330.7 K for every Al cell (confirmed from its cell temperatures). Its 294 K structural Al material exists but is unused. (Briefly 294.0 K on 2026-10-19.) `c_Al27`. SFE and CFE side plates, CFE guide and inner-guide plates, flux-trap blocks, blade top clad. materials.py:159–164 |
+| `water` — outer pool | H1 6.669090e-02, O16 3.334550e-02 (the reference value, not H1/2) | 294.0 K, H-1 + O-16 ONLY, `c_H_in_H2O`. Lateral pool box, axial water beyond \|z\| = 45, absorber slot above the blade cap. → 0.99727 g/cm³. materials.py:99–104 |
+| `water_core` — core coolant | H1 6.625423e-02, O16 3.312711e-02 | **316.8 K**, H-1 + O-16 ONLY, `c_H_in_H2O`. All in-core coolant (plate channels, inter-element gaps, flux-trap hole, graphite gaps, slot below the blade). → 0.99074 g/cm³. materials.py:106–111 |
+| `b4c` — B₄C absorber | B10 **1.914973e-02**, B11 **7.010412e-02**, C (natural) 2.005592e-02; N = 1.0930977e-01 | 294.0 K; → 2.000 g/cm³; **no S(α,β)**. B:C = 4.450, B-10 = 21.46 at% of boron, both as given by the reference. Carbon via `add_element('C')`: OpenMC's 0.988922 / 0.011078 split, the SAME as graphite (the old hard-coded 0.9893 / 0.0107 is gone). The reference model's stated N, 1.093098e-01, is the nuclide sum rounded 2.7e-7 high. materials.py:113–134 |
+| `graphite` — reflector | C (natural) **8.724000e-02** | 294.0 K, `c_Graphite` (graphite thermal scattering is in the reference MCNP model). → 1.7400 g/cm³. TECDOC gives no graphite density. materials.py:136–150 |
+| `end_box_homog` — end box | Al27 1.506565e-02, H1 4.969068e-02, O16 2.484534e-02 | 316.8 K; → 1.41806 g/cm³; exactly 25 v/o Al / 75 v/o core water. **`c_H_in_H2O` ONLY** — `c_Al27` removed 2026-10-19 to match the reference. Also fills the moving cap above each blade. materials.py:166–185 |
 
-Carbon: `USE_NATURAL_CARBON = False` (materials.py:45) expands natural carbon to C12/C13 because ENDF/B-VIII.0 has no C0; `True` switches b4c and graphite to C0 together (never exercised). `USE_AL_SAB = True` (materials.py:52) puts `c_Al27` on `clad` and `aluminum` only.
+Carbon: `USE_NATURAL_CARBON`, default False (materials.py:48) expands natural carbon to C12/C13 because ENDF/B-VIII.0 has no C0; `--natural-carbon` switches b4c and graphite to C0 together. On a library with C0 and no C12/C13 (VII.1), `add_element('C')` gives C0 either way. `USE_AL_SAB = True` (materials.py:55) puts `c_Al27` on `clad` and `aluminum` only.
 
 **What sits above each blade** (geometry.py:1357–1395): B₄C → 1 cm `aluminum` top clad → 14 cm `end_box_homog` cap → 294 K `water` to +90, each clipped at CORE_TOP. No side or bottom clad on the blade.
 
@@ -144,23 +151,23 @@ Carbon: `USE_NATURAL_CARBON = False` (materials.py:45) expands natural carbon to
 
 Byte-identity after the 2026-10-19 change: `geometry.xml` is unchanged (f = 0 `9081962e…`, f = 1 `79a73a91…`); `materials.xml` moves deliberately `49cde120…` (2,066 B) → `89677292…` (2,204 B).
 
-Temperature treatment: `settings.temperature = {'method': 'interpolation', 'default': 294.0}` (settings.py:216; core.py:95–96). Every material sets its own temperature explicitly; the default (the reference MCNP model's 294 K, not OpenMC's 293.6 K) is a backstop.
+Temperature treatment: `settings.temperature = {'method': 'interpolation', 'default': 294.0}` (settings.py:215). Every material sets its own temperature explicitly; the default (the reference MCNP model's 294 K, not OpenMC's 293.6 K) is a backstop.
 
 **Nuclear data — per path:**
 
 | Path | Library |
 |---|---|
-| Fresh core | ENDF/B-VIII.0 HDF5. Local: `/home/tmccoy/nuclear-data/endfb-viii.0-hdf5/cross_sections.xml` (core.py:40) |
-| Depletion | ENDF/B-VIII.1 + `endfb81_chain.pwr.xml` on rtrhpc1. The chain default is in core.py:316; the cross-section library is not pinned in code |
+| Fresh core | ENDF/B-VIII.0 HDF5. Local: `~/nuclear-data/endfb-viii.0-hdf5/cross_sections.xml` |
+| Depletion | ENDF/B-VIII.1 + `endfb81_chain.pwr.xml` on rtrhpc1. The chain default is `_CHAIN_DEFAULT` in core.py; the cross-section library is not pinned in code |
 
-Precedence: `OPENMC_CROSS_SECTIONS` env var → `CoreConfig.cross_sections` → local fallback (core.py:151–162). On the cluster, set the env var in the submission script (core.py:38–39).
+Precedence: `OPENMC_CROSS_SECTIONS` env var → `CoreConfig.cross_sections` → local fallback. On the cluster, set the env var in the submission script.
 
 ---
 
 ## 7. Hard Constraints (non-negotiable)
 
 1. **Never modify absorber geometry — or any geometry — to chase keff or blade-worth targets.** Discrepancies get reconciled with the owner of the reference MCNP model (Kyle), never absorbed by tuning.
-2. **The reference MCNP model governs**, except the rows Kyle has stated are being corrected on the MCNP side (§3). Matching the reference MCNP model while disagreeing with TECDOC is success, not a bug.
+2. **The reference MCNP model governs.** Matching the reference MCNP model while disagreeing with TECDOC is success, not a bug.
 3. **Plan-then-approve gates for geometry edits.** Present the plan; get explicit approval before touching files. Surgical, localized changes only.
 4. **No magic numbers.** Every dimension is a named, parameterized constant that traces to the reference MCNP model or a TECDOC table, tagged `[MCNP]`, `[TECDOC]`, `[DERIVED]` or `[ASSUMED]`. Unconfirmed values are tagged `[ASSUMED]` in comments (e.g. `MIN_RESIDUAL_GAP`, geometry.py:108).
 5. **All production runs go through `core.build_model()`** — never hand-assemble a model that bypasses the single code path.
@@ -176,7 +183,7 @@ Precedence: `OPENMC_CROSS_SECTIONS` env var → `CoreConfig.cross_sections` → 
 4. Short keff tripwire run locally (small particles/batches) — sanity-check magnitude before burning cluster hours.
 5. Full production run on rtrhpc1.
 
-Production statistics baseline: 50,000 particles/batch, 200 batches, 50 inactive (≈ ±37 pcm at f = 0) (core.py:58–60). Local WSL 12-core for dev/short runs. No Shannon entropy mesh is defined, so source convergence is unmonitored (§10).
+Production statistics baseline: 50,000 particles/batch, 200 batches, 50 inactive (≈ ±37 pcm at f = 0). Local WSL 12-core for dev/short runs. No Shannon entropy mesh is defined, so source convergence is unmonitored (§10).
 
 ---
 
@@ -190,8 +197,9 @@ Production statistics baseline: 50,000 particles/batch, 200 batches, 50 inactive
   | `openmc` | 0.15.3 | also present locally; `which openmc` resolves here in the default shell |
   | `openmc-adder` | 0.15.3 | |
   | `openmc-env` | 0.15.0 | old; used by the 2026-08-03 local run |
+  | `openmc-env` (another machine, 2026-12-31) | 0.16.0 | its only OpenMC env; no MPI, no cross-section library installed |
 
-- **Cluster:** rtrhpc1 (Argonne RTR HPC), PBS/Torque, 128 OpenMP threads per node, conda env `openmc`, OpenMC 0.15.3. Libraries: ENDF/B-VII.1, VIII.0, VIII.1, and VII.0 HDF5 as `mcnp_endfb70` (`c_Al27` on it unverified). Depletion chains in `/beegfs2/data/EP/openmc/data/depletion` (core.py:311).
+- **Cluster:** rtrhpc1 (Argonne RTR HPC), PBS/Torque, 128 OpenMP threads per node, conda env `openmc`, OpenMC 0.15.3. Libraries: ENDF/B-VII.1, VIII.0, VIII.1, and VII.0 HDF5 as `mcnp_endfb70` (`c_Al27` on it unverified). Depletion chains in `/beegfs2/data/EP/openmc/data/depletion`.
 
 ---
 
@@ -200,22 +208,23 @@ Production statistics baseline: 50,000 particles/batch, 200 batches, 50 inactive
 | Item | Owner/Path |
 |---|---|
 | Matched-library comparison: VII.0 is available on rtrhpc1 as `mcnp_endfb70` but `c_Al27` on it is unverified; otherwise both sides move to one library | Kyle / Thomas |
-| Three MCNP-side DIFF rows (CFE unfueled plate, end-box region X/Y) — Kyle's edit; ours must not change to match. (Outer-pool water H-1/O-16: CLOSED 2026-10-19, §3) | Kyle |
+| ~~MCNP-side geometry differences~~ CLOSED: the matched MCNP model has the same geometry (§3) | — |
 | Confirm `CTRL_OUTER_OFFSET = 0.1305` is in the MCNP surface cards, not only the report figure | Kyle |
 | ~~Graphite and Al thermal scattering on the MCNP side~~ CLOSED 2026-10-19: the reference MCNP model carries graphite and Al-27 thermal scattering, on graphite and on the two pure-Al materials only (not the end box) (§6) | — |
 | `Downloads/iaeac000` is an older reference MCNP model version (no Al thermal scattering, different thermal-scattering temperatures, 100 fuel cells/plate) — confirm with Kyle. (Structural Al temperature: CLOSED 2026-10-20, 330.7 K: one Al material at 330.7 K for every Al cell in the reference MCNP model; its 294 K Al material is unused, §6) | Kyle / Thomas |
 | Confirm which flux-trap configuration is the benchmark reference (A-2 Table 1 vs. Ch. 7/App. G) | Kyle |
 | Shannon entropy mesh — none defined; needed before results are published | Thomas |
 | Fresh-core re-validation on the current geometry | Thomas |
-| 15348 k-eff and crossing (§3a) | Thomas |
-| Commit rtrhpc1 `core.py` `_SCHEDULES` and `openmc_submit.pbs` to main; main's CLI (uniform steps only, core.py:491) cannot reproduce these runs | Thomas |
-| OpenMC 0.16.0 upgrade for `substeps` (CECM); equivalence to ADDER's substep unconfirmed (core.py:129–148) | Thomas / Kyle |
-| ~~Align b4c C12/C13 split to OpenMC's 0.988922 / 0.011078~~ CLOSED 2026-10-19: b4c and graphite both use `add_element('C')` (materials.py:130, 145) | — |
-| `run_vii_mat.py` rewrite: import from `materials.py`, override only the library switch | Thomas |
-| `Analyze_rod_sweep.py:16–41` compares against TECDOC LEU Hf 15.22 $; the TECDOC context row is B₄C 14.95 %Δk/k (§2) | Thomas |
-| Stale code comments: core.py:39 (Slurm), core.py:11 (`openmc-env`), core.py:94 and settings.py:213 ("flux-trap water"), core.py:105–107 and materials.py:50–51 (library basis — depletion uses VIII.1). (materials.py pool-water placement: fixed 2026-10-19) | Thomas |
+| 15348 k-eff, BOL and end (§3a; crossing done) | Thomas |
+| Commit rtrhpc1 `openmc_submit.pbs` to main (`_SCHEDULES` and `--schedule` are in) | Thomas |
+| Is ADDER's substep the same operation as OpenMC's `--substeps`? | Thomas / Kyle |
+| Final depletion settings: zoning, temperature, substeps | Kyle |
+| ~~Align b4c C12/C13 split to OpenMC's 0.988922 / 0.011078~~ CLOSED 2026-10-19: b4c and graphite both use `add_element('C')` (materials.py:133, 148) | — |
+| ~~`run_vii_mat.py` rewrite~~ CLOSED: archived; `core.py --natural-carbon` replaces it | — |
+| ~~`Analyze_rod_sweep.py` compares against Hf~~ CLOSED: it compares with the matched MCNP model (`model/reference_worth.py`); TECDOC B₄C is context | — |
+| Stale code comments: `CoreConfig.temperature` in core.py and the temperature block in settings.py ("flux-trap water"), the `USE_AL_SAB` note in materials.py (library basis), and geometry.py:878–879, 990 (0.150 cm guide plates; the MCNP value called still open) | Thomas |
 | Publish model to `M-PRISM-Colorado-School-of-Mines/CSM-Open-source-Reactor-Model-Library` (`iaea-tecdoc-core/`) — `scripts/sync_deliverable.sh` (dry run by default), run from a clean checkout so untracked files cannot ship; open a PR for Valerio | Thomas |
-| Rewrite `model/BENCHMARK_DIMENSIONS.md` (stale: Hf blade, 0.1075 CFE outer offset, graphite 1.70 [TECDOC], 15 cm cap); excluded from the deliverable sync until then | Thomas |
+| Review `model/BENCHMARK_DIMENSIONS.md` (rewritten from geometry.py), then remove its exclusion in `scripts/sync_deliverable.sh` | Thomas |
 | Tasks 2 & 3 (CPU/GPU runtime; conversion-tool assessment) | Downstream |
 
 ---

@@ -8,7 +8,7 @@ Single control surface: edit CoreConfig (or use the CLI) — everything else
 (materials, geometry, settings, tallies) is assembled by build_model() so
 every run goes through one code path with tallies attached.
 
-CLI examples (from the repo root, conda env `openmc-env`):
+CLI examples (from the repo root, in any environment with OpenMC):
     python model/core.py                               # defaults (all-in)
     python model/core.py --insertion 0 --particles 50000 --batches 150
     python model/core.py --insertion 68.5 --output-dir run_results/crit_search
@@ -48,7 +48,7 @@ import build_options
 _START = time.monotonic()   # --stop-after counts from here
 
 # Local fallback only — the OPENMC_CROSS_SECTIONS env var takes precedence
-# (set it in the Slurm submission script on the cluster).
+# (set it in the job script on a cluster).
 _LOCAL_CROSS_SECTIONS = '/home/tmccoy/nuclear-data/endfb-viii.0-hdf5/cross_sections.xml'
 
 

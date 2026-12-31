@@ -13,18 +13,20 @@ Consumes the JSON written by run/run_rod_sweep.py and produces:
         * the model's reactivity-vs-%withdrawn S-curve (in dollars)
         * the TECDOC LEU critical marker at 68% withdrawn
         * an ideal cosine-flux integral-worth curve for shape reference
-        * annotations comparing total worth to TECDOC LEU Hf = 15.22 $
+        * annotations comparing total worth to the matched MCNP model
 
-Two reference values, both from te_643v1 Section 7.2.5 / Table 7.7:
-  - LEU BOL critical position       : ~68 % withdrawn
-  - LEU Hf worth (ANL Monte Carlo)  : 15.22 $   (= 11.07 %Dk/k)
+References (values in reference_worth.py):
+  - total worth: the matched MCNP model at 294 K, same library as the sweep
+  - TECDOC-643 Table 7.7 LEU B4C worth: context only
+  - LEU BOL critical position ~68 % withdrawn (te_643v1 Section 7.2.5)
 
 Dollar conversion uses the benchmark's own beta_eff = 727 pcm, backed out from
 Table 7.7 (11.07 %/15.22 $ = 15.45/11.24 = 20.55/14.95 = 0.00727 for all three
 LEU absorbers). Override with --beta to use the model's OpenMC-computed value.
 
 Usage:
-    python analyze_rod_sweep.py [results.json] [--beta 0.00727] [--out path.png]
+    python Analyze_rod_sweep.py [results.json] [--lib 71|80] [--beta 0.00727]
+                                [--out path.png]
 """
 
 import json
@@ -35,10 +37,10 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from reference_worth import MATCHED_MCNP, comparison_lines
+
 # --- Benchmark references (te_643v1 Sec 7.2.5, Table 7.7) --------------------
 BETA_BENCH = 0.00727            # 727 pcm, from Table 7.7 %/$ consistency
-TECDOC_HF_WORTH_DOLLARS = 15.22 # LEU Hf, ANL Monte Carlo
-TECDOC_HF_WORTH_PCT = 11.07     # LEU Hf, ANL Monte Carlo (%Dk/k)
 TECDOC_CRIT_WITHDRAWN = 68.0    # percent withdrawn, LEU BOL critical
 
 
@@ -75,7 +77,7 @@ def load_sweep(path):
     for rec in data:
         f_list.append(float(pick(rec, ("withdrawn_fraction", "fraction", "f", "frac"))))
         k_list.append(float(pick(rec, ("keff", "k", "k_combined", "combined_keff"))))
-        s_list.append(float(pick(rec, ("sigma", "keff_sigma", "std", "unc"), default=0.0)))
+        s_list.append(float(pick(rec, ("sigma", "keff_sigma", "keff_unc", "std", "unc"), default=0.0)))
 
     order = np.argsort(f_list)
     return (np.array(f_list)[order],
@@ -114,7 +116,20 @@ def interp_zero_crossing(x, y):
     return None
 
 
-def analyze(path, beta, out_png):
+def sweep_basis(path):
+    """(library, uniform temperature) recorded by run_rod_sweep.py, or None."""
+    with open(path) as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        return None, None
+    return data.get("library"), data.get("uniform_temperature")
+
+
+def analyze(path, beta, out_png, library=None):
+    saved_library, kelvin = sweep_basis(path)
+    if library and saved_library and library != saved_library:
+        raise ValueError(f"--lib {library}, but the sweep was run with {saved_library}")
+    library = library or saved_library
     f, k, sig = load_sweep(path)
     pct = f * 100.0                      # % withdrawn
     rho = reactivity_pcm(k)              # pcm
@@ -147,13 +162,10 @@ def analyze(path, beta, out_png):
     print(f"\nTOTAL BLADE WORTH  (f=0 fully in  ->  f=1 fully out)")
     print(f"  {worth_pcm:>8.0f} +/- {worth_sig:.0f} pcm")
     print(f"  {worth_dollars:>8.2f} $   (at beta = {beta*1e5:.0f} pcm)")
-    print(f"\n  TECDOC LEU Hf (ANL MC, Table 7.7): {TECDOC_HF_WORTH_DOLLARS:.2f} $"
-          f"  ({TECDOC_HF_WORTH_PCT:.2f} %)")
-    d_dollars = worth_dollars - TECDOC_HF_WORTH_DOLLARS
-    d_pcm = worth_pcm - TECDOC_HF_WORTH_PCT * 1e3
-    print(f"  Model - benchmark: {d_dollars:+.2f} $   ({d_pcm:+.0f} pcm)")
-    verdict = ("OVER-predicts" if d_dollars > 0 else "under-predicts")
-    print(f"  -> model {verdict} Hf blade worth by {abs(d_dollars):.2f} $")
+    lines = comparison_lines(worth_pcm, worth_sig, library, kelvin)
+    print()
+    for line in lines:
+        print(f"  {line}")
 
     # --- Critical position ---------------------------------------------------
     print(f"\nCRITICAL POSITION  (where rho = 0, i.e. keff = 1)")
@@ -206,9 +218,8 @@ def analyze(path, beta, out_png):
             f"total worth\n{worth_dollars:.2f} $\n({worth_pcm:.0f} pcm)",
             va="center", fontsize=9, color="#333")
     ax.text(0.98, 0.05,
-            f"TECDOC LEU Hf worth: {TECDOC_HF_WORTH_DOLLARS:.2f} $\n"
-            f"model - bench: {d_dollars:+.2f} $",
-            transform=ax.transAxes, ha="right", va="bottom", fontsize=9,
+            "\n".join(lines),
+            transform=ax.transAxes, ha="right", va="bottom", fontsize=7,
             bbox=dict(boxstyle="round", fc="#f5f5f5", ec="#ccc"))
 
     ax.set_xlabel("Control rods withdrawn (%)")
@@ -230,10 +241,13 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("results", nargs="?", default="rod_sweep_results.json",
                     help="sweep JSON from run_rod_sweep.py")
+    ap.add_argument("--lib", choices=sorted(MATCHED_MCNP), default=None,
+                    help="library the sweep used (71 = VII.1, 80 = VIII.0), if "
+                         "the JSON does not record it")
     ap.add_argument("--beta", type=float, default=BETA_BENCH,
                     help="beta_eff for dollar conversion (default 0.00727, "
                          "the TECDOC Table 7.7 value)")
     ap.add_argument("--out", default="plots/rod_worth_curve.png",
                     help="output PNG path")
     args = ap.parse_args()
-    analyze(args.results, args.beta, args.out)
+    analyze(args.results, args.beta, args.out, args.lib)

@@ -105,8 +105,7 @@ def assert_cross_section_library(expect):
     NARROW BY DESIGN — for matched-library runs only, and not called anywhere
     yet. Running the ENDF/B-VII.0 baseline against VIII.0 by accident is the one
     error that silently invalidates an entire cross-validation comparison: it
-    produces a plausible k-eff and no warning. run_vii_mat.py already keys its
-    USE_NATURAL_CARBON switch off this same variable.
+    produces a plausible k-eff and no warning.
 
         assert_cross_section_library('endfb70')   # in the VII.0 driver
     """

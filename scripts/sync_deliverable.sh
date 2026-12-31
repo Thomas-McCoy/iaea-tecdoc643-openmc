@@ -18,7 +18,7 @@
 # Testament II T2.7 replaced the old `cp model/*.py` runbook with a whole-tree
 # rsync after the 7/20 stray-file incident. A whole-tree rsync copies
 # everything, and two things that must NOT ship are covered by no .gitignore
-# rule: docs/ and model/run_vii_mat.py. SUPERSEDED_NOTES.md section 5 documents
+# rule: docs/ and archive/run_vii_mat.py. SUPERSEDED_NOTES.md section 5 documents
 # the exclusion list, but documentation does not enforce — the next manual
 # rsync ships both regardless of what the notes say. This script makes the
 # exclusions executable.
@@ -75,13 +75,11 @@ EXCLUDES=(
     'TESTAMENT_*.md'            # same class
 
     # --- a second, WRONG source of truth --------------------------------------
-    'model/run_vii_mat.py'      # runs clean and builds a DIFFERENT model:
+    'archive/run_vii_mat.py'    # runs clean and builds a DIFFERENT model:
                                 # graphite 1.70, end-box 1.41975, no c_Al27.
                                 # Publishing it is worse than publishing nothing.
-                                # Remove this line once the rewrite lands.
-    'model/BENCHMARK_DIMENSIONS.md'  # stale (Hf blade, 0.1075 CFE offset,
-                                     # graphite 1.70, 15 cm cap); excluded until
-                                     # rewritten (PROJECT_BIBLE §10)
+    'model/BENCHMARK_DIMENSIONS.md'  # rewritten from geometry.py; excluded
+                                     # until reviewed (PROJECT_BIBLE §10)
 
     # --- generated output ------------------------------------------------------
     'plots/'                    # nothing tracked since 4a76220; generators ship
@@ -102,8 +100,8 @@ EXCLUDES=(
                                 # worktree of the dev repo
     '.gitignore'                # the deliverable keeps its own
     '/README.md'                # same: the deliverable's README is Valerio's;
-                                # the dev README is empty (leading / = top
-                                # level only)
+                                # the dev README describes this repo
+                                # (leading / = top level only)
     '/lcrc/'                    # cluster-specific run scripts, dev-side
     '/analysis/'                # cluster-specific, not reviewed for the
                                 # deliverable; excluded for now

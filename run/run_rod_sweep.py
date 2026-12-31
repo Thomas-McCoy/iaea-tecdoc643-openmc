@@ -24,8 +24,14 @@ Validation checkpoints printed to stdout:
   - Blade z-span at each fraction with bounds check vs [CORE_BOTTOM, CORE_TOP].
   - ~68% critical-position estimate (rod position where keff ≈ 1.0).
   - f=0 keff comparison vs prior all-in result.
+
+Options:
+  --lib 71|80                 library in use (VII.1, VIII.0); the total worth is
+                              then compared with the matched MCNP model
+  --uniform-temperature 294   the temperature that comparison is valid at
 """
 
+import argparse
 import sys
 import json
 import pathlib
@@ -36,6 +42,12 @@ sys.path.insert(0, str(MODEL_DIR))
 
 from core import CoreConfig, run_eigenvalue
 from geometry import HALF_Z, BLADE_LENGTH, ROD_TRAVEL, CORE_BOTTOM, CORE_TOP
+from reference_worth import MATCHED_MCNP, TECDOC_B4C_DOLLARS, comparison_lines
+
+_p = argparse.ArgumentParser(description='Rod-worth sweep, 11 blade positions')
+_p.add_argument('--lib', choices=sorted(MATCHED_MCNP), default=None)
+_p.add_argument('--uniform-temperature', type=float, default=None, metavar='K')
+ARGS = _p.parse_args()
 
 # =============================================================================
 # SWEEP CONFIGURATION
@@ -48,9 +60,9 @@ PARTICLES  = 50_000
 BATCHES    = 150
 INACTIVE   = 50
 
-# β_eff for 235U LEU core; TECDOC benchmark total worth ≈ 15.22 $
+# β_eff for 235U LEU core. TECDOC Table 7.7 LEU B4C worth, context only.
 BETA_EFF       = 0.0075
-TECDOC_DOLLARS = 15.22
+TECDOC_DOLLARS = TECDOC_B4C_DOLLARS[0]
 
 RESULTS_DIR = pathlib.Path(__file__).parent.parent / 'run_results'
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -81,6 +93,7 @@ for f in FRACTIONS:
         batches=BATCHES,
         inactive=INACTIVE,
         output_dir=str(RESULTS_DIR / f'rod_sweep_f{f:.3f}'),
+        uniform_temperature=ARGS.uniform_temperature,
     )
     keff = run_eigenvalue(cfg)
 
@@ -124,8 +137,11 @@ total_rho     = results[-1]['rho'] - rho0
 total_dollars = total_rho / BETA_EFF
 print(f"\nTotal rod worth:  Δρ = {total_rho*100:.4f}%  =  {total_dollars:.2f} $"
       f"  (β_eff = {BETA_EFF})")
-print(f"TECDOC benchmark: {TECDOC_DOLLARS} $  |  deviation: "
-      f"{total_dollars - TECDOC_DOLLARS:+.2f} $")
+total_sd = sum((results[i]['keff_unc'] / results[i]['keff']**2)**2
+               for i in (0, -1)) ** 0.5
+for line in comparison_lines(total_rho * 1e5, total_sd * 1e5, ARGS.lib,
+                             ARGS.uniform_temperature):
+    print(line)
 
 # f=0 validation vs prior all-in baseline
 print(f"\nf=0 (all-in) keff = {results[0]['keff']:.5f} ± {results[0]['keff_unc']:.5f}")
@@ -161,6 +177,8 @@ with open(results_file, 'w') as fp:
     json.dump(
         {
             'fractions':       FRACTIONS,
+            'library':         ARGS.lib,
+            'uniform_temperature': ARGS.uniform_temperature,
             'beta_eff':        BETA_EFF,
             'tecdoc_dollars':  TECDOC_DOLLARS,
             'f_critical':      f_crit,
@@ -207,7 +225,7 @@ try:
     ax2.axhline(total_dollars, color='purple', lw=0.8, ls=':',
                 label=f'Total = {total_dollars:.2f} $')
     ax2.axhline(TECDOC_DOLLARS, color='green', lw=0.8, ls=':',
-                label=f'TECDOC = {TECDOC_DOLLARS} $')
+                label=f'TECDOC LEU B4C (context) = {TECDOC_DOLLARS} $')
     if f_crit is not None:
         ax2.axvline(f_crit, color='r', lw=1.0, ls='--',
                     label=f'f_crit ≈ {f_crit:.3f}')
