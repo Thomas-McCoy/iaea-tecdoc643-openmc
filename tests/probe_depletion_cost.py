@@ -108,6 +108,7 @@ def main(argv=None):
 
     cfg = core.CoreConfig()
     cfg.depletion_zoning = True
+    cfg.axial_zones = PROBE_N_Z          # as patched above
     cfg.particles, cfg.batches, cfg.inactive = (args.particles, args.batches,
                                                 args.inactive)
     cfg.depletion_timesteps = [(args.step_days, 'd')] * args.steps

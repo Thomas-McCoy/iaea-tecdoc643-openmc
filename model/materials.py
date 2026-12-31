@@ -16,6 +16,8 @@ Units:
 
 import openmc
 
+import build_options
+
 # =============================================================================
 # SOURCE OF EVERY BASE MATERIAL: docs/reference_materials.csv (from the
 # reference MCNP model) — one row per nuclide, with temperature and thermal
@@ -39,10 +41,11 @@ import openmc
 #            expand the SAME way — b4c used to hard-code 0.9893/0.0107 while
 #            graphite used OpenMC's split; that disagreement is gone.
 #   True  -> C0, the exact counterpart, on a library that has it (a matched
-#            ENDF/B-VII.0). Written, never exercised here.
+#            ENDF/B-VII.0 or VII.1). Set with --natural-carbon. On a library
+#            with C0 and no C12/C13, add_element('C') gives C0 anyway.
 # Total carbon equals the reference on either branch; the split only
 # redistributes it.
-USE_NATURAL_CARBON = False
+USE_NATURAL_CARBON = build_options.natural_carbon   # default False
 
 # Al metal thermal scattering S(a,b) (c_Al27) on the two pure-Al materials,
 # clad and aluminum — the reference MCNP model carries an Al-27 table on
@@ -291,8 +294,8 @@ end_box_homog.add_s_alpha_beta('c_H_in_H2O')
 # three of ours. If a future resolution reintroduces an 8 anywhere in this file,
 # it will not derive from TECDOC either.
 #
-# N_X_ZONES and N_AXIAL_ZONES below are the ONLY places the zone counts are
-# written. Zone boundaries, volumes and cell counts are all derived from them
+# N_X_ZONES below and n_axial_zones in build_options.py (--axial-zones) are the
+# ONLY places the zone counts are written. Zone boundaries, volumes and cell counts are all derived from them
 # in geometry.py — changing either is a one-line edit and breaks no assertion.
 # They are now [MCNP]-backed, so changing them is no longer a free choice:
 # it would be a departure from the confirmed reference model.
@@ -377,7 +380,7 @@ end_box_homog.add_s_alpha_beta('c_H_in_H2O')
 # =============================================================================
 
 N_X_ZONES     = 2     # [MCNP — Kyle 2026-08-12] meat-width divisions per plate
-N_AXIAL_ZONES = 10    # [MCNP — Kyle 2026-08-12] axial divisions per plate
+N_AXIAL_ZONES = build_options.n_axial_zones   # default 10 [MCNP — Kyle 2026-08-12]
 
 assert isinstance(N_X_ZONES, int) and N_X_ZONES >= 1, \
     "N_X_ZONES must be a positive integer"

@@ -23,9 +23,17 @@ BLADE DIRECTION CONVENTION (read this before touching insertion logic):
 """
 
 import argparse
+import contextlib
+import hashlib
+import inspect
+import json
 import os
 import pathlib
+import resource
+import shutil
 import sys
+import time
+import traceback
 from dataclasses import dataclass, field, asdict
 
 # Flat imports (materials.py, geometry.py, ... live in this directory)
@@ -34,6 +42,10 @@ if str(_MODEL_DIR) not in sys.path:
     sys.path.insert(0, str(_MODEL_DIR))
 
 import openmc
+
+import build_options
+
+_START = time.monotonic()   # --stop-after counts from here
 
 # Local fallback only — the OPENMC_CROSS_SECTIONS env var takes precedence
 # (set it in the Slurm submission script on the cluster).
@@ -81,6 +93,14 @@ class CoreConfig:
     # is not free at transport time; see the COST note in materials.py.
     depletion_zoning: bool = False
 
+    # Read by materials.py / geometry.py at import; configure_build() sets them.
+    axial_zones: int = 10                 # axial zones per plate
+    natural_carbon: bool = False          # carbon as C0; the library must have it
+
+    # Set every material to this temperature (K), nearest-temperature data.
+    # None keeps each material's own temperature and `temperature` below.
+    uniform_temperature: float | None = None
+
     # Paths
     #
     # ABSOLUTE, resolved from the REPOSITORY ROOT — not the cwd. This was a
@@ -103,10 +123,9 @@ class CoreConfig:
 
     # ── Depletion ────────────────────────────────────────────────────────────
     # These fields are LIVE: run_depletion() reads chain_file, power_w,
-    # depletion_timesteps, depletion_integrator and solver. They carry the
-    # ADDER-side configuration Kyle confirmed, next to the code that consumes
-    # it rather than in a chat log. `substeps` remains a record only — see
-    # below.
+    # depletion_timesteps, depletion_integrator, solver and substeps. They carry
+    # the ADDER-side configuration Kyle confirmed, next to the code that
+    # consumes it rather than in a chat log.
     #
     # CHAIN FILE — the intent is an ENDF/B-VIII.0 depletion chain MATCHED to
     # the ENDF/B-VIII.0 continuous-energy cross sections this model already
@@ -132,26 +151,18 @@ class CoreConfig:
     # [MCNP/ADDER — Kyle 2026-08-12]
     solver: str = 'cram48'
 
-    # DEPLETION SUBSTEPS — ADDER uses 4. TWO SEPARATE PROBLEMS, both open:
-    #
-    # 1. CANNOT BE APPLIED ON THIS BUILD. OpenMC's `substeps` parameter does not
-    #    exist in the installed 0.15.3 — verified: the string appears in no file
-    #    in the installed package, and Integrator.__init__ takes only
-    #    (operator, timesteps, power, power_density, source_rates,
-    #    timestep_units, solver, continue_timesteps). Upstream, substeps was
-    #    added in 0.16.0 FOR CECMIntegrator, which is the integrator we use.
-    #    (It landed earlier, in 0.15.4, for LEQIIntegrator/SILEQIIntegrator —
-    #    noted so the bare version number is not miscopied onto CECM.) Either
-    #    way 0.15.3 predates both. Matching ADDER here requires an upgrade.
-    #
-    # 2. IT IS NOT ESTABLISHED THAT THE TWO "SUBSTEPS" ARE THE SAME OPERATION.
-    #    OpenMC's subdivides the Bateman/CRAM solve interval into identical
-    #    sub-intervals (reusing LU factorizations) with NO ADDITIONAL TRANSPORT.
-    #    Whether ADDER's substep does the same, or re-solves transport, is
-    #    UNCONFIRMED. If they differ, setting 4 on both sides is a false match
-    #    and would look like agreement while comparing different schemes.
-    #    [ASSUMED-EQUIVALENT — needs Kyle]
-    substeps: int = 4
+    # DEPLETION SUBSTEPS (--substeps) — ADDER uses 4; the default here is 1.
+    # Needs OpenMC 0.16.0 or later with CE/CM. OpenMC's substeps split the
+    # Bateman/CRAM interval with NO additional transport. Whether ADDER's
+    # substep is the same operation is UNCONFIRMED, so 4 on both sides is not
+    # yet known to be a match. [needs Kyle]
+    substeps: int = 1
+
+    # Continue the depletion run already in output_dir (--restart).
+    restart: bool = False
+    # Stop between steps when the next one would not finish within this many
+    # hours of process start (--stop-after). None = never.
+    stop_after_h: float | None = None
 
 
 def resolve_cross_sections(cfg: CoreConfig) -> str:
@@ -172,9 +183,57 @@ def resolve_cross_sections(cfg: CoreConfig) -> str:
 # MODEL ASSEMBLY
 # =============================================================================
 
+def configure_build(cfg: CoreConfig, xs_path: str):
+    """Set the options materials.py / geometry.py read at import."""
+    if not isinstance(cfg.axial_zones, int) or cfg.axial_zones < 1:
+        raise ValueError(f"axial_zones must be a positive integer, "
+                         f"got {cfg.axial_zones!r}")
+    if cfg.natural_carbon:
+        lib = openmc.data.DataLibrary.from_xml(xs_path)
+        if not any('C0' in entry['materials'] for entry in lib.libraries):
+            raise ValueError(f"--natural-carbon: no C0 (natural carbon) in {xs_path}")
+
+    loaded = sys.modules.get('materials')
+    if loaded is None:
+        build_options.n_axial_zones = cfg.axial_zones
+        build_options.natural_carbon = cfg.natural_carbon
+        return
+    have = (loaded.N_AXIAL_ZONES, loaded.USE_NATURAL_CARBON)
+    want = (cfg.axial_zones, cfg.natural_carbon)
+    if have != want:
+        raise RuntimeError(
+            f"materials.py is already imported with (axial zones, natural "
+            f"carbon) = {have}; it cannot change to {want} in this process.")
+
+
+_UNSET = object()
+_applied_temperature = _UNSET     # uniform_temperature of this process's builds
+
+
+def _apply_uniform_temperature(cfg: CoreConfig, materials):
+    """Set every base material to cfg.uniform_temperature.
+
+    Runs before the geometry is built, because the zoned fuel is cloned from
+    the base fuel there. The materials are shared by every build in a process,
+    so a later build may not ask for a different value.
+    """
+    global _applied_temperature
+    kelvin = cfg.uniform_temperature
+    if _applied_temperature is not _UNSET and _applied_temperature != kelvin:
+        raise RuntimeError(
+            f"this process already built a model with uniform_temperature = "
+            f"{_applied_temperature}; {kelvin} needs a new process.")
+    if kelvin is not None:
+        if not 0.0 < kelvin < float('inf'):
+            raise ValueError(f"uniform_temperature must be > 0 K, got {kelvin}")
+        for m in materials:
+            m.temperature = kelvin
+    _applied_temperature = kelvin
+
+
 def build_model(cfg: CoreConfig) -> openmc.Model:
     """Assemble materials + geometry + settings + tallies into one Model."""
-    resolve_cross_sections(cfg)
+    configure_build(cfg, resolve_cross_sections(cfg))
 
     # Run provenance is PRIMED HERE, AT RUN START — deliberately, and this must
     # not drift to the point where results are written. run_provenance() caches
@@ -201,6 +260,8 @@ def build_model(cfg: CoreConfig) -> openmc.Model:
     from geometry import build_core_geometry
     from settings import settings
     from tallies import build_tallies
+
+    _apply_uniform_temperature(cfg, materials)
 
     geometry = build_core_geometry(withdrawn_fraction=f_withdrawal,
                                    depletion_zoning=cfg.depletion_zoning)
@@ -240,6 +301,10 @@ def build_model(cfg: CoreConfig) -> openmc.Model:
     settings.batches     = cfg.batches
     settings.inactive    = cfg.inactive
     settings.temperature = cfg.temperature
+    if cfg.uniform_temperature is not None:
+        settings.temperature = {'method': 'nearest',
+                                'default': cfg.uniform_temperature,
+                                'tolerance': 1000.0}
     if cfg.seed is not None:
         settings.seed = cfg.seed
 
@@ -257,8 +322,9 @@ def build_model(cfg: CoreConfig) -> openmc.Model:
 
 # Files a run writes that would silently misdescribe a previous run if
 # overwritten. model.xml and summary.h5 are the geometry/material description;
-# statepoint*.h5 and tallies.out are the results.
-_RUN_ARTIFACTS = ('model.xml', 'summary.h5', 'tallies.out')
+# statepoint*.h5, tallies.out and depletion_results.h5 are the results.
+_DEPLETION_FILE = 'depletion_results.h5'
+_RUN_ARTIFACTS = ('model.xml', 'summary.h5', 'tallies.out', _DEPLETION_FILE)
 
 
 def _prepare_output_dir(cfg: CoreConfig) -> pathlib.Path:
@@ -270,8 +336,14 @@ def _prepare_output_dir(cfg: CoreConfig) -> pathlib.Path:
     happened to model/run_results/core_run/ on 2026-07-31 — a build_model()
     smoke test replaced model.xml and summary.h5 next to a statepoint from a
     geometry nine commits older.
+
+    --restart is the exception: it continues the depletion run already there.
     """
     out = pathlib.Path(cfg.output_dir).resolve()
+    if cfg.restart:
+        if not (out / _DEPLETION_FILE).is_file():
+            raise FileNotFoundError(f"--restart: no {_DEPLETION_FILE} in {out}")
+        return out
 
     existing = [f.name for f in out.glob('*')
                 if f.name in _RUN_ARTIFACTS or f.name.startswith('statepoint')]
@@ -330,6 +402,9 @@ _CHAIN_INFERRED = ('endfb71_chain.pwr.xml',   # [INFERRED from the pattern]
 # inherited from a dataclass default.
 
 _SCHEDULES = {
+    # test-2d: two 1 d steps, for checking a setup and its memory. Not physics.
+    'test-2d': [(1.0, 'd'), (1.0, 'd')],
+
     # kyle-400d: full rundown with blades fully WITHDRAWN (pair with
     # --insertion 0), per Kyle Anderson 2026-08-31 — deplete until the reactor
     # can no longer run, NO critical blade search, run until k-eff < 1.
@@ -438,35 +513,225 @@ def resolve_chain_file(cfg: CoreConfig) -> str:
     return path
 
 
+_SETTINGS_FILE = 'depletion_settings.json'
+
+
+def _schedule_days(timesteps) -> list:
+    """The schedule as plain floats in days.
+
+    OpenMC's restart compares the schedule with the saved times exactly, and
+    only accepts plain numbers there. The check below does the same comparison
+    up front, so a run that could not be restarted is refused before it starts.
+    """
+    days = []
+    for step in timesteps:
+        if not (isinstance(step, (tuple, list)) and len(step) == 2
+                and step[1] == 'd'):
+            raise ValueError(f"depletion steps must be (length, 'd'), got {step!r}")
+        days.append(float(step[0]))
+    t = [0.0]
+    for d in days:
+        t.append(t[-1] + d * 86400.0)
+    if [b / 86400.0 - a / 86400.0 for a, b in zip(t, t[1:])] != days:
+        raise ValueError(
+            "these step lengths do not survive the conversion to seconds and "
+            "back exactly, so OpenMC would refuse to restart the run. Use "
+            "whole days (or halves, quarters, ...).")
+    return days
+
+
+def _sha256(path) -> str:
+    with open(path, 'rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def _depletion_settings(cfg: CoreConfig, chain: str) -> dict:
+    """What must not change between a run and its restart.
+
+    OpenMC itself checks only the timesteps and the power. Files are recorded
+    by content, not by path.
+    """
+    keys = ('blade_insertion_percent', 'particles', 'batches', 'inactive',
+            'seed', 'fission_q_mode', 'depletion_zoning', 'axial_zones',
+            'natural_carbon', 'uniform_temperature', 'temperature', 'power_w',
+            'depletion_integrator', 'solver', 'substeps')
+    rec = {k: getattr(cfg, k) for k in keys}
+    rec['chain_sha256'] = _sha256(chain)
+    rec['cross_sections_sha256'] = _sha256(resolve_cross_sections(cfg))
+    return json.loads(json.dumps(rec))
+
+
+def _check_restart(out: pathlib.Path, settings: dict, days: list) -> bool:
+    """Check the saved run and back it up. True if it is already complete."""
+    import h5py
+    results = out / _DEPLETION_FILE
+    record = out / _SETTINGS_FILE
+    if not record.is_file():
+        raise FileNotFoundError(
+            f"--restart: no {_SETTINGS_FILE} in {out}, so the settings of the "
+            f"saved run cannot be checked against this one.")
+    saved = json.loads(record.read_text())
+    diff = [f"{k}: saved {saved.get(k)!r}, now {settings.get(k)!r}"
+            for k in sorted(set(saved) | set(settings))
+            if saved.get(k) != settings.get(k)]
+    if diff:
+        raise ValueError("--restart: settings differ from the saved run:\n    "
+                         + "\n    ".join(diff))
+
+    with h5py.File(results, 'r') as f:
+        # Without rates OpenMC would redo the first step as if there were no
+        # reactions, and report nothing.
+        if 'reaction rates' not in f or not f['reaction rates'][-1].any():
+            raise ValueError(
+                f"--restart: {results} has no reaction rates for its last "
+                f"point (it needs write_rates=True), so it cannot be continued.")
+        start, end = f['time'][-1]
+        n = f['time'].shape[0]
+    # A finished run, and a clean stop, end with a point of zero length.
+    if start == end and end >= sum(days) * 86400.0:
+        print(f"[core] already complete: {n} points, {end / 86400.0:g} d")
+        return True
+
+    k = 1
+    while (backup := out / f'{_DEPLETION_FILE}.bak{k:02d}').exists():
+        k += 1
+    shutil.copy2(results, backup)
+    print(f"[core] restart from {start / 86400.0:g} d ({n} points saved); "
+          f"backup: {backup.name}")
+    return False
+
+
+def _stoppable(integrator_cls, comm, limit_h: float, restarted: bool):
+    """`integrator_cls` that ends early, between steps, before limit_h.
+
+    Ending the step loop early makes OpenMC do its normal final evaluation
+    there and save it, so --restart picks up at that point and repeats nothing.
+    At least one step always runs.
+    """
+    class Stoppable(integrator_cls):
+        stopped = False
+
+        def __iter__(self):
+            longest = 0.0
+            steps = list(zip(self.timesteps, self.source_rates))
+            for i, step in enumerate(steps):
+                if i:
+                    # Next step, plus the final evaluation (half a step), + 20 %
+                    elapsed = time.monotonic() - _START
+                    stop = elapsed + 1.2 * 1.5 * longest > limit_h * 3600.0
+                    if comm.bcast(stop):
+                        # len(self) is the index the final point is saved at
+                        self.timesteps = self.timesteps[:i]
+                        self.source_rates = self.source_rates[:i]
+                        self.stopped = True
+                        return
+                t0 = time.monotonic()
+                yield step
+                wall = time.monotonic() - t0
+                # The first step after a restart reuses saved rates: 1
+                # transport solve instead of 2.
+                longest = max(longest, wall * (2 if restarted and i == 0 else 1))
+
+    return Stoppable
+
+
+def _report_size(comm, out: pathlib.Path):
+    """Print peak memory over all ranks and the results size per point.
+
+    The memory excludes OpenMC's depletion worker processes.
+    """
+    peak = comm.gather(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    if comm.rank == 0:
+        import h5py
+        results = out / _DEPLETION_FILE
+        with h5py.File(results, 'r') as f:
+            n = f['time'].shape[0]
+        size = results.stat().st_size / 1e9
+        print(f"[core] peak memory: {sum(peak) * 1024 / 1e9:.2f} GB over "
+              f"{len(peak)} rank(s) without depletion workers, largest rank {max(peak) * 1024 / 1e9:.2f} GB")
+        print(f"[core] {_DEPLETION_FILE}: {size:.3f} GB, {n} points, "
+              f"{size / n:.4f} GB per point")
+
+
 def run_depletion(cfg: CoreConfig):
-    """Run a depletion sequence from the CoreConfig settings.
+    """Run or continue a depletion sequence. Under mpiexec, all ranks call this.
 
     NO DEFAULT STEP SCHEDULE. cfg.depletion_timesteps must be set explicitly;
     an empty list raises. A plausible-looking default here would be the worst
     kind of guess — the run would succeed and produce a burnup history that
     nobody chose, and the schedule is exactly what has to match ADDER-MCNP for
-    the comparison to mean anything. That structure is still unconfirmed.
+    the comparison to mean anything.
 
     Output goes to cfg.output_dir, prepared by _prepare_output_dir() the same
     way the eigenvalue path prepares it, and handed to the operator as
-    op.output_dir. That is where depletion_results.h5 lands — the artifact that
-    matters, since it is written incrementally and is the only record of
-    completed steps. Still NO os.chdir(): the directory is passed, never
-    entered, so a long run cannot be relocated out from under itself.
+    op.output_dir. depletion_results.h5 is written there after every step.
+
+    Only rank 0 prints and touches the output folder. An error on any rank
+    ends all of them; otherwise the others would wait for it forever.
     """
+    from openmc.mpi import comm
+    launched = max(int(os.environ.get(v, 1))
+                   for v in ('OMPI_COMM_WORLD_SIZE', 'PMI_SIZE'))
+    if launched > 1 and comm.size == 1:
+        raise RuntimeError(
+            f"started as {launched} MPI processes, but this Python has no "
+            f"working mpi4py: each would run the whole problem on its own.")
+    if comm.size == 1:
+        return _run_depletion(cfg, comm)
+    try:
+        with open(os.devnull, 'w') as null, (
+                contextlib.nullcontext() if comm.rank == 0
+                else contextlib.redirect_stdout(null)):
+            _run_depletion(cfg, comm)
+    except BaseException:
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        comm.Abort(1)
+
+
+def _run_depletion(cfg: CoreConfig, comm):
     if not cfg.depletion_timesteps:
         raise ValueError(
             "cfg.depletion_timesteps is empty and there is no default.\n"
-            "    Set it explicitly, e.g. [(30, 'd')] * 17. The step structure "
-            "is UNCONFIRMED against the ADDER-MCNP sequence this run is meant "
-            "to be compared with — step count, lengths and units all have to "
-            "match on both sides, and a default chosen here would silently "
-            "become that answer.")
+            "    Set it explicitly, e.g. [(30, 'd')] * 17, or use --schedule.")
+    days = _schedule_days(cfg.depletion_timesteps)
 
     import openmc.deplete
 
+    integrator_cls = {
+        'predictor': openmc.deplete.PredictorIntegrator,
+        'cecm':      openmc.deplete.CECMIntegrator,
+    }[cfg.depletion_integrator]
+    options = {}
+    if cfg.substeps < 1:
+        raise ValueError(f"substeps must be 1 or more, got {cfg.substeps}")
+    if cfg.substeps > 1:
+        if cfg.depletion_integrator != 'cecm':
+            raise ValueError("substeps > 1 is only set up for the cecm integrator")
+        if 'substeps' not in inspect.signature(integrator_cls.__init__).parameters:
+            raise RuntimeError(
+                f"--substeps {cfg.substeps}: OpenMC {openmc.__version__} has no "
+                f"substeps for CECMIntegrator; it needs 0.16.0 or later.")
+        options['substeps'] = cfg.substeps
+
+    # OpenMC solves the depletion equations in a pool of worker processes, by
+    # default one per CPU of the node for EVERY rank. Use this rank's cores.
+    openmc.deplete.pool.NUM_PROCESSES = len(os.sched_getaffinity(0))
+
     chain = resolve_chain_file(cfg)
-    out = _prepare_output_dir(cfg)
+
+    def prepare():
+        out = _prepare_output_dir(cfg)
+        settings = _depletion_settings(cfg, chain)
+        if cfg.restart:
+            return out, _check_restart(out, settings, days)
+        (out / _SETTINGS_FILE).write_text(json.dumps(settings, indent=1) + '\n')
+        return out, False
+    out, complete = comm.bcast(prepare() if comm.rank == 0 else None)
+    if complete:
+        return
+
     model = build_model(cfg)
 
     # diff_burnable_mats is NOT set: the meat is already split into distinct
@@ -474,29 +739,40 @@ def run_depletion(cfg: CoreConfig):
     # so asking OpenMC to differentiate again would re-split materials that are
     # already unique and multiply the count for nothing.
     print(f'fission Q source: {cfg.fission_q_mode}')
+    op_options = {}
     if cfg.fission_q_mode == 'adder':
-        op = openmc.deplete.CoupledOperator(
-            model, chain_file=chain, fission_q=adder_fission_q(chain))
-    else:
-        op = openmc.deplete.CoupledOperator(model, chain_file=chain)
+        op_options['fission_q'] = adder_fission_q(chain)
+    if cfg.restart:
+        # Every rank loads the WHOLE file: see the memory note in lcrc/README.md
+        op_options['prev_results'] = openmc.deplete.Results(out / _DEPLETION_FILE)
+        options['continue_timesteps'] = True
+    op = openmc.deplete.CoupledOperator(model, chain_file=chain, **op_options)
     op.output_dir = out
-    integrator_cls = {
-        'predictor': openmc.deplete.PredictorIntegrator,
-        'cecm':      openmc.deplete.CECMIntegrator,
-    }[cfg.depletion_integrator]
 
-    # substeps is deliberately NOT passed. It does not exist on the installed
-    # OpenMC 0.15.3 (Integrator.__init__ takes no such parameter — it arrived
-    # in 0.16.0 for CECM), so passing it would be a TypeError, and its
-    # equivalence to ADDER's substep is unconfirmed regardless. cfg.substeps
-    # stays a record of the ADDER-side setting, not an input.
-    integrator = integrator_cls(op, cfg.depletion_timesteps,
-                                power=cfg.power_w, solver=cfg.solver)
+    if cfg.stop_after_h is not None:
+        integrator_cls = _stoppable(integrator_cls, comm, cfg.stop_after_h,
+                                    cfg.restart)
+    # The full schedule, also on a restart: OpenMC skips the steps already done
+    integrator = integrator_cls(op, days, timestep_units='d', power=cfg.power_w,
+                                solver=cfg.solver, **options)
 
     print(f"[core] depletion: {cfg.depletion_integrator} / {cfg.solver}, "
-          f"{len(cfg.depletion_timesteps)} steps, power {cfg.power_w:.4g} W")
-    print(f"[core] writing depletion_results.h5 into {out}")
-    integrator.integrate()
+          f"substeps {cfg.substeps}, {len(integrator)} of {len(days)} steps to "
+          f"run, power {cfg.power_w:.4g} W, {comm.size} MPI rank(s), "
+          f"{openmc.deplete.pool.NUM_PROCESSES} depletion workers each")
+    print(f"[core] writing {_DEPLETION_FILE} into {out}", flush=True)
+    # A restart needs the reaction rates, and OpenMC does not save them unless
+    # asked. Versions without the argument always save them.
+    rates = ({'write_rates': True}
+             if 'write_rates' in inspect.signature(integrator.integrate).parameters
+             else {})
+    integrator.integrate(**rates)
+
+    _report_size(comm, out)
+    if getattr(integrator, 'stopped', False):
+        print("[core] stopped before the time limit; continue with --restart")
+    else:
+        print("[core] depletion complete")
 
 
 # =============================================================================
@@ -522,6 +798,15 @@ def main(argv=None):
                         'depletable materials (12,280 at the 2 x 10 default). '
                         'Structural only — configures no depletion. Default '
                         'off.')
+    p.add_argument('--axial-zones', type=int, default=None, metavar='N',
+                   help='axial zones per plate with --depletion-zoning '
+                        '(default 10)')
+    p.add_argument('--natural-carbon', action='store_true',
+                   help='carbon as C0; fails if the library has none')
+    p.add_argument('--uniform-temperature', type=float, default=None,
+                   metavar='K',
+                   help='set every material to K, with nearest-temperature '
+                        'data (default: each material\'s own temperature)')
     p.add_argument('--deplete', action='store_true',
                    help='run a depletion sequence instead of an eigenvalue '
                         'calculation. Requires --timesteps and a chain file.')
@@ -543,7 +828,25 @@ def main(argv=None):
                    choices=sorted(_SCHEDULES),
                    help='named depletion schedule (see _SCHEDULES). Mutually '
                         'exclusive with --timesteps/--step-days.')
+    p.add_argument('--substeps', type=int, default=None, metavar='N',
+                   help='CE/CM depletion substeps (default 1). More than 1 '
+                        'needs OpenMC 0.16.0 or later')
+    p.add_argument('--restart', action='store_true',
+                   help='continue the depletion run in --output-dir. Give the '
+                        'full schedule and the same settings; the results file '
+                        'is backed up first')
+    p.add_argument('--stop-after', type=float, default=None, metavar='HOURS',
+                   help='stop cleanly between depletion steps when the next '
+                        'one would not finish in time')
     args = p.parse_args(argv)
+    if not args.deplete:
+        for flag in ('restart', 'substeps', 'stop_after'):
+            if getattr(args, flag):
+                p.error(f"--{flag.replace('_', '-')} needs --deplete")
+    if args.restart and args.overwrite_output:
+        p.error('--restart cannot be combined with --overwrite-output')
+    if args.axial_zones is not None and not args.depletion_zoning:
+        p.error('--axial-zones needs --depletion-zoning')
 
     cfg = CoreConfig()
     if args.insertion is not None:
@@ -560,6 +863,14 @@ def main(argv=None):
         cfg.output_dir = args.output_dir
     if args.depletion_zoning:
         cfg.depletion_zoning = True
+    if args.axial_zones is not None:
+        cfg.axial_zones = args.axial_zones
+    cfg.natural_carbon = args.natural_carbon
+    cfg.uniform_temperature = args.uniform_temperature
+    if args.substeps is not None:
+        cfg.substeps = args.substeps
+    cfg.restart = args.restart
+    cfg.stop_after_h = args.stop_after
     if args.overwrite_output:
         cfg.overwrite_output = True
     if args.chain_file is not None:
@@ -580,18 +891,16 @@ def main(argv=None):
     # What prints depends on what the run actually reads.
     #
     # On an EIGENVALUE run the depletion fields are inert, and printing them
-    # would imply this run used them. On a DEPLETION run all of them are live
-    # except substeps, so hiding them would misreport the run's own settings —
-    # they were hidden on the grounds that "nothing reads them", which stopped
-    # being true when run_depletion() was wired up.
-    #
-    # substeps stays hidden in BOTH cases: it is not passed to the integrator
-    # (absent on 0.15.3, equivalence to ADDER's substep unconfirmed) and it
-    # would be the one printed value the run did not honour.
-    _depletion_fields = {'chain_file', 'power_w', 'depletion_timesteps',
-                         'depletion_integrator', 'solver'}
-    _hidden = {'substeps'} | (set() if args.deplete else _depletion_fields)
-    print(f"[core] config: { {k: v for k, v in asdict(cfg).items() if k not in _hidden} }")
+    # would imply this run used them. On a DEPLETION run all of them are live.
+    _hidden = set() if args.deplete else {
+        'chain_file', 'power_w', 'depletion_timesteps', 'depletion_integrator',
+        'solver', 'substeps', 'restart', 'stop_after_h'}
+    rank = 0
+    if args.deplete:
+        from openmc.mpi import comm
+        rank = comm.rank
+    if rank == 0:
+        print(f"[core] config: { {k: v for k, v in asdict(cfg).items() if k not in _hidden} }")
 
     if args.deplete:
         run_depletion(cfg)
