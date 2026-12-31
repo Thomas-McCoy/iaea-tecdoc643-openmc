@@ -1,0 +1,71 @@
+#!/bin/bash -l
+#PBS -q compute
+#PBS -l select=1:ncpus=128:mpiprocs=128
+#PBS -l walltime=72:00:00
+#PBS -N deplete
+#PBS -j oe
+#
+# Improv, 1 node: depletion, blades out (--insertion 0), kyle-400d, ADDER fission Q.
+# submit_deplete.sh submits this and sets every variable below.
+#   OUT           run folder under runs/
+#   LIB           71 or 80
+#   RANKS THREADS layout
+#   AXIAL_ZONES   axial zones per plate
+#   TEMP          kelvin for every material, or "model" for the model's own
+#   SUBSTEPS      CE/CM substeps
+#   STOP_H        stop cleanly between steps before this many hours
+#   PARTICLES BATCHES INACTIVE   optional; core.py's defaults if unset
+#   TEST=1        test-2d: one step, then a restart for the second
+# If OUT already has results the job continues them; if complete it does nothing.
+
+cd "$PBS_O_WORKDIR" || exit 1
+for v in OUT LIB RANKS THREADS AXIAL_ZONES TEMP SUBSTEPS STOP_H; do
+    [ -n "${!v:-}" ] || { echo "$v is not set; use submit_deplete.sh"; exit 2; }
+done
+
+export PATH="$PWD/env/bin:$PATH" PYTHONNOUSERSITE=1
+export OPENMC_CROSS_SECTIONS="$PWD/data/full$LIB/cross_sections.xml"
+export HDF5_USE_FILE_LOCKING=FALSE
+export OMPI_MCA_pml=ob1 OMPI_MCA_btl=self,sm      # single node: shared memory only
+# No OpenMP binding here: OpenMC's depletion workers would inherit the main
+# thread's single core. mpiexec still keeps each rank on its own cores.
+export OMP_NUM_THREADS=$THREADS OMP_PROC_BIND=false
+
+echo "job $PBS_JOBID on $(hostname), $(date)"
+echo "$(openmc --version | head -1), data $OPENMC_CROSS_SECTIONS"
+echo "model $(git -C .. describe --always --dirty)"
+
+args=(--deplete --insertion 0 --depletion-zoning --axial-zones "$AXIAL_ZONES"
+      --substeps "$SUBSTEPS" --fission-q adder
+      --chain-file "$PWD/data/chain_endfb${LIB}_pwr.xml" --output-dir "$PWD/runs/$OUT")
+[ "$TEMP" = model ] || args+=(--uniform-temperature "$TEMP")
+[ -z "${PARTICLES:-}" ] || args+=(--particles "$PARTICLES")
+[ -z "${BATCHES:-}" ]   || args+=(--batches "$BATCHES")
+[ -z "${INACTIVE:-}" ]  || args+=(--inactive "$INACTIVE")
+
+launch=()
+[ "$RANKS" = 1 ] || launch=(mpiexec -n "$RANKS" --map-by "slot:PE=$THREADS" --bind-to core)
+
+run() { "${launch[@]}" python ../model/core.py "${args[@]}" "$@"; }
+
+if [ "${TEST:-0}" = 1 ]; then
+    # Memory in use on the whole node, which includes the depletion workers
+    ( top=0
+      while sleep 2; do
+          now=$(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{print t-a}' /proc/meminfo)
+          [ "$now" -le "$top" ] || { top=$now; echo "$top" > "runs/$OUT.peak_kb"; }
+      done ) &
+    watch=$!
+    run --schedule test-2d --stop-after 0.0001 && run --schedule test-2d --restart
+else
+    more=()
+    [ ! -f "runs/$OUT/depletion_results.h5" ] || more=(--restart)
+    run --schedule kyle-400d --stop-after "$STOP_H" "${more[@]}"
+fi
+rc=$?
+if [ -n "${watch:-}" ]; then
+    kill "$watch"
+    awk '{printf "peak memory in use on the node: %.1f GB\n", $1 * 1024 / 1e9}' "runs/$OUT.peak_kb"
+fi
+echo "exit code $rc, $(date)"
+exit $rc

@@ -3,9 +3,8 @@
 case-matrix basis: every material at 294 K, nearest-temperature data,
 2 x 20 fuel zones per plate, natural carbon, 500,000 x 250 (50 inactive), seed 1.
 
-The model files are NOT edited. They are set up for real temperatures, 2 x 10
-zones and split carbon, so the two switches in materials.py are changed in
-memory and the temperatures are set before the geometry is built.
+The basis is set with CoreConfig options (uniform_temperature, axial_zones,
+natural_carbon). The model's own defaults are different.
 
 Positions are blade withdrawal d in cm: 60 = rods out, 0 = rods in.
 A finished position is skipped, so resubmitting a job continues it.
@@ -20,7 +19,6 @@ import re
 import subprocess
 import sys
 import time
-import types
 
 HERE = pathlib.Path(__file__).resolve().parent
 MODEL = pathlib.Path(os.environ.get('MODEL_DIR', HERE.parent / 'model'))
@@ -34,28 +32,12 @@ FIELDS = ['case', 'lib', 'd_cm', 'insertion_pct', 'k', 'k_sd', 'dk_ref_pcm', 'dk
           'git', 'host', 'jobid', 'xs']
 
 
-def load_materials(natural_carbon):
-    """Import the repo's materials.py with its own switches set to the run basis."""
-    src = (MODEL / 'materials.py').read_text()
-    for name, val in (('USE_NATURAL_CARBON', natural_carbon), ('N_AXIAL_ZONES', 20)):
-        src, n = re.subn(rf'(?m)^{name}\s*=\s*\w+', f'{name} = {val}', src)
-        if n != 1:
-            sys.exit(f'materials.py: expected one "{name} =" line, found {n}')
-    mod = types.ModuleType('materials')
-    mod.__file__ = str(MODEL / 'materials.py')
-    sys.modules['materials'] = mod
-    exec(compile(src, mod.__file__, 'exec'), mod.__dict__)
-    for m in mod.materials:
-        m.temperature = 294.0                    # zoned fuel is cloned from these
-    return mod
-
-
 def build(d, a, carbon):
     import core
     cfg = core.CoreConfig(
         blade_insertion_percent=100.0 * (1.0 - d / 60.0), particles=a.particles,
         batches=a.batches, inactive=a.inactive, seed=1, depletion_zoning=True,
-        temperature={'method': 'nearest', 'default': 294.0, 'tolerance': 1000.0})
+        uniform_temperature=294.0, axial_zones=20, natural_carbon=carbon == {'C0'})
     model = core.build_model(cfg)
     model.settings.sourcepoint = {'write': False}    # no 500k-site source bank on disk
     mats = list(model.materials)
@@ -91,7 +73,6 @@ def main():
     xs = os.environ['OPENMC_CROSS_SECTIONS']
     names = {n for l in openmc.data.DataLibrary.from_xml(xs).libraries for n in l['materials']}
     carbon = {'C0'} if 'C0' in names else {'C12', 'C13'}
-    load_materials('C0' in names)
     sys.path.insert(0, str(MODEL))
     if a.check:
         build(60, a, carbon)
