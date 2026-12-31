@@ -1,0 +1,46 @@
+#!/bin/bash -l
+#PBS -q compute
+#PBS -l select=1:ncpus=128:mpiprocs=128
+#PBS -l walltime=08:00:00
+#PBS -N fresh
+#PBS -j oe
+#
+# Improv, 1 node: fresh core, 31 blade positions (case matrix cases 1-3).
+#   CASE=C  1 process x 128 threads      CASE=D  128 MPI ranks x 1 thread
+#   LIB=71  ENDF/B-VII.1                 LIB=80  ENDF/B-VIII.0
+#   TEST=1  both layouts, rods out and in, short statistics
+# submit.sh submits this. By hand, from this folder:
+#   qsub -A <project> -N C71 -v CASE=C,LIB=71 fresh.pbs
+# If a job hits its walltime, submit the same line again; it continues.
+
+cd "$PBS_O_WORKDIR" || exit 1
+CORES=${CORES:-128}
+LIB=${LIB:-71}
+
+export PATH="$PWD/env/bin:$PATH" PYTHONNOUSERSITE=1
+export OPENMC_CROSS_SECTIONS="${XS:-$PWD/data/endfb$LIB/cross_sections.xml}"
+export HDF5_USE_FILE_LOCKING=FALSE
+export OMPI_MCA_pml=ob1 OMPI_MCA_btl=self,sm      # single node: shared memory only
+export OMP_PLACES=cores OMP_PROC_BIND=close
+
+echo "job $PBS_JOBID on $(hostname), $(date)"
+echo "$(openmc --version | head -1), data $OPENMC_CROSS_SECTIONS"
+
+run() {   # run CASE OUTDIR [extra arguments]
+    case "$1" in
+        C) lay="--ranks 1 --threads $CORES" ;;
+        D) lay="--ranks $CORES --threads 1" ;;
+        *) echo "CASE must be C or D"; return 1 ;;
+    esac
+    python run_fresh.py --case "$1" --lib "$LIB" --out "$2" $lay "${@:3}"
+}
+
+if [ "${TEST:-0}" = 1 ]; then
+    T="--positions 60:0 --particles ${TP:-100000} --batches 70 --inactive 20"
+    run C "runs/test_C${LIB}_${PBS_JOBID%%.*}" $T && run D "runs/test_D${LIB}_${PBS_JOBID%%.*}" $T
+else
+    run "$CASE" "runs/${CASE}${LIB}"
+fi
+rc=$?
+echo "exit code $rc, $(date)"
+exit $rc

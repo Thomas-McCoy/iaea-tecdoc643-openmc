@@ -1,0 +1,7 @@
+# made by setup.sh and the jobs
+env/
+mf/
+data/
+runs/
+miniforge.sh
+*.o[0-9]*

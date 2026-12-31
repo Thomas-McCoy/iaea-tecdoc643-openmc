@@ -104,6 +104,7 @@ EXCLUDES=(
     '/README.md'                # same: the deliverable's README is Valerio's;
                                 # the dev README is empty (leading / = top
                                 # level only)
+    '/lcrc/'                    # cluster-specific run scripts, dev-side
     '/analysis/'                # cluster-specific, not reviewed for the
                                 # deliverable; excluded for now
     '__pycache__/'
